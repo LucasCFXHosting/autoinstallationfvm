@@ -17,6 +17,10 @@ LOG_DIR="/var/log/fivem"
 LOG_FILE="${LOG_DIR}/fivem_install_${TIMESTAMP}.log"
 LATEST_LOG_SYMLINK="${LOG_DIR}/latest.log"
 
+# apt/dpkg output is hidden behind a spinner, so a package must never stop to ask a
+# question (e.g. MariaDB 11.8 "Feedback plugin" prompt): always use the default answers.
+export DEBIAN_FRONTEND=noninteractive
+
 # Global variables
 dir=""
 default_dir=""
@@ -593,7 +597,8 @@ function install_mariadb_phpmyadmin(){
     runCommand "apt -y update" "Updating package list" 1 1 1
 
     echo -e "${blue}Step 2/8: Upgrading system packages...${reset}"
-    runCommand "apt -y upgrade" "Upgrading system packages" 1 1 2
+    # Keep existing config files instead of prompting when a package ships a new version
+    runCommand "apt -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade" "Upgrading system packages" 1 1 2
 
     echo -e "${blue}Step 3/8: Setting up MariaDB repository...${reset}"
     status "Adding MariaDB repository"

@@ -625,8 +625,10 @@ function install_mariadb_phpmyadmin(){
     # (needed for Debian 13 "trixie"). If neither exists, use the distribution's packages.
     MARIADB_VERSION=""
     for candidate in 11.4 11.8; do
-        if curl -fsSL --retry 2 --max-time 20 -o /dev/null "https://deb.mariadb.org/${candidate}/${REPO_DISTRO}/dists/${REPO_CODENAME}/Release" >> "$LOG_FILE" 2>&1; then
+        log "INFO" "Checking MariaDB ${candidate} repository for ${REPO_DISTRO} ${REPO_CODENAME} (max 15s)..."
+        if curl -fsSL --connect-timeout 8 --max-time 15 -o /dev/null "https://deb.mariadb.org/${candidate}/${REPO_DISTRO}/dists/${REPO_CODENAME}/Release" >> "$LOG_FILE" 2>&1; then
             MARIADB_VERSION="$candidate"
+            log "SUCCESS" "MariaDB ${candidate} is available for ${REPO_DISTRO} ${REPO_CODENAME}"
             break
         fi
         log "WARN" "MariaDB ${candidate} repository is not available for ${REPO_DISTRO} ${REPO_CODENAME}"

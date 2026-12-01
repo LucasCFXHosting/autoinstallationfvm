@@ -69,6 +69,7 @@ existing_db_password=""
 existing_db_configured=false
 
 # MariaDB/phpMyAdmin variables
+MARIADB_VERSION=""   # MariaDB release picked from deb.mariadb.org (empty = distribution package)
 rootPasswordMariaDB=""
 pmaPassword=""
 blowfish_secret=""
@@ -491,7 +492,7 @@ function dbInstall(){
     runCommand "mariadb -u root -p${rootPasswordMariaDB} -e \"DROP DATABASE IF EXISTS test;\"" "Removing test database" 1 0
     runCommand "mariadb -u root -p${rootPasswordMariaDB} -e \"DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%';\"" "Removing test database privileges" 1 0
     
-    # Create remote root access with proper approach for MariaDB 11.4
+    # Create remote root access (MariaDB 11.x)
     log "INFO" "Configuring remote root access"
     cat > /tmp/remote_root.sql << EOF
 CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY '${rootPasswordMariaDB}';
@@ -579,6 +580,14 @@ function install_mariadb_phpmyadmin(){
     # System check
     serverCheck
 
+    # A MariaDB repository left by a previous run may point to a release that does not
+    # exist for this distribution (e.g. 11.4 on Debian 13 "trixie"), which makes every
+    # "apt update" fail. Drop it now; it is rewritten in step 3.
+    if [[ -f /etc/apt/sources.list.d/mariadb.list ]]; then
+        log "INFO" "Removing previous MariaDB repository file /etc/apt/sources.list.d/mariadb.list"
+        rm -f /etc/apt/sources.list.d/mariadb.list
+    fi
+
     echo -e "${green}=== Database Installation Progress ===${reset}"
     echo -e "${blue}Step 1/8: Updating system packages...${reset}"
     runCommand "apt -y update" "Updating package list" 1 1 1
@@ -586,39 +595,62 @@ function install_mariadb_phpmyadmin(){
     echo -e "${blue}Step 2/8: Upgrading system packages...${reset}"
     runCommand "apt -y upgrade" "Upgrading system packages" 1 1 2
 
-    # Add MariaDB 11.4 repository for latest version
-    echo -e "${blue}Step 3/8: Setting up MariaDB 11.4 repository...${reset}"
-    status "Adding MariaDB 11.4 repository"
+    echo -e "${blue}Step 3/8: Setting up MariaDB repository...${reset}"
+    status "Adding MariaDB repository"
     runCommand "apt install -y apt-transport-https curl gnupg lsb-release" "Installing repository tools" 1 1 1
-    
+
     # Detect distribution and set appropriate repository
     eval $( cat /etc/*release* )
     DISTRO=$(lsb_release -si | tr '[:upper:]' '[:lower:]')
     CODENAME=$(lsb_release -sc)
-    
-    if [[ "$DISTRO" == "ubuntu" ]]; then
-        MARIADB_REPO="deb https://deb.mariadb.org/11.4/ubuntu $CODENAME main"
-    elif [[ "$DISTRO" == "debian" ]]; then
-        MARIADB_REPO="deb https://deb.mariadb.org/11.4/debian $CODENAME main"
+
+    if [[ "$DISTRO" == "ubuntu" || "$DISTRO" == "debian" ]]; then
+        REPO_DISTRO="$DISTRO"
+        REPO_CODENAME="$CODENAME"
     else
         # Fallback to Ubuntu jammy for unknown distributions
-        MARIADB_REPO="deb https://deb.mariadb.org/11.4/ubuntu jammy main"
+        REPO_DISTRO="ubuntu"
+        REPO_CODENAME="jammy"
         log "WARN" "Unknown distribution detected, using Ubuntu jammy repository"
         echo -e "${yellow}Unknown distribution detected, using Ubuntu jammy repository${reset}"
     fi
-    
-    log "INFO" "Adding MariaDB repository for $DISTRO $CODENAME"
-    echo -e "${blue}Adding MariaDB repository for $DISTRO $CODENAME${reset}"
-    runCommand "curl -o /etc/apt/trusted.gpg.d/mariadb_release_signing_key.asc 'https://mariadb.org/mariadb_release_signing_key.asc'" "Downloading MariaDB GPG key" 1 1
-    runCommand "sh -c \"echo '$MARIADB_REPO' > /etc/apt/sources.list.d/mariadb.list\"" "Configuring MariaDB repository" 1 1
-    
+
+    # Use the first MariaDB LTS release that the official repository publishes for this
+    # distribution: 11.4 (Debian 11/12, Ubuntu 22.04/24.04, ...), otherwise 11.8
+    # (needed for Debian 13 "trixie"). If neither exists, use the distribution's packages.
+    MARIADB_VERSION=""
+    for candidate in 11.4 11.8; do
+        if curl -fsSL --retry 2 --max-time 20 -o /dev/null "https://deb.mariadb.org/${candidate}/${REPO_DISTRO}/dists/${REPO_CODENAME}/Release" >> "$LOG_FILE" 2>&1; then
+            MARIADB_VERSION="$candidate"
+            break
+        fi
+        log "WARN" "MariaDB ${candidate} repository is not available for ${REPO_DISTRO} ${REPO_CODENAME}"
+    done
+
+    if [[ -n "$MARIADB_VERSION" ]]; then
+        MARIADB_REPO="deb https://deb.mariadb.org/${MARIADB_VERSION}/${REPO_DISTRO} ${REPO_CODENAME} main"
+        MARIADB_PACKAGES="mariadb-server=1:${MARIADB_VERSION}* mariadb-client=1:${MARIADB_VERSION}*"
+        MARIADB_LABEL="MariaDB ${MARIADB_VERSION}"
+
+        log "INFO" "Adding MariaDB ${MARIADB_VERSION} repository for $REPO_DISTRO $REPO_CODENAME"
+        echo -e "${blue}Adding MariaDB ${MARIADB_VERSION} repository for $REPO_DISTRO $REPO_CODENAME${reset}"
+        runCommand "curl -o /etc/apt/trusted.gpg.d/mariadb_release_signing_key.asc 'https://mariadb.org/mariadb_release_signing_key.asc'" "Downloading MariaDB GPG key" 1 1
+        runCommand "sh -c \"echo '$MARIADB_REPO' > /etc/apt/sources.list.d/mariadb.list\"" "Configuring MariaDB repository" 1 1
+    else
+        MARIADB_PACKAGES="mariadb-server mariadb-client"
+        MARIADB_LABEL="MariaDB (distribution package)"
+
+        log "WARN" "No official MariaDB repository for $DISTRO $CODENAME, using the distribution's MariaDB packages"
+        echo -e "${yellow}No official MariaDB repository for $DISTRO $CODENAME, using the distribution's MariaDB packages${reset}"
+    fi
+
     # Update package list with new repository
     echo -e "${blue}Step 4/8: Updating package lists with MariaDB repository...${reset}"
     runCommand "apt -y update" "Updating with new repository" 1 1 1
 
-    echo -e "${blue}Step 5/8: Installing Apache2, MariaDB 11.4, and required packages...${reset}"
+    echo -e "${blue}Step 5/8: Installing Apache2, ${MARIADB_LABEL}, and required packages...${reset}"
     echo -e "${yellow}This step may take several minutes depending on your internet connection...${reset}"
-    runCommand "apt install -y apache2 mariadb-server=1:11.4* mariadb-client=1:11.4* pwgen expect iproute2 wget zip apt-transport-https lsb-release ca-certificates curl dialog unzip" "Installing necessary packages with MariaDB 11.4" 1 1 2
+    runCommand "apt install -y apache2 ${MARIADB_PACKAGES} pwgen expect iproute2 wget zip apt-transport-https lsb-release ca-certificates curl dialog unzip" "Installing necessary packages with ${MARIADB_LABEL}" 1 1 2
 
     echo -e "${blue}Step 6/8: Starting MariaDB service...${reset}"
     runCommand "service mariadb start || service mysql start || systemctl start mariadb" "Starting MariaDB service" 1 1
@@ -1242,7 +1274,7 @@ set mysql_connection_string "server=$existing_db_host;uid=$existing_db_user;pass
 EOF
     elif [[ "$install_phpmyadmin" == "true" ]]; then
         cat >> "$info_file" << EOF
-Database Type: MariaDB 11.4 (Installed)
+Database Type: MariaDB ${MARIADB_VERSION:-(distribution package)} (Installed)
 Host: localhost
 Database: fivem
 User: root
